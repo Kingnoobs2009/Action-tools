@@ -18,7 +18,7 @@ jobs:
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
 
     - name: Set up dependencies
       run: sudo apt-get update && sudo apt-get install -y wget tree coreutils
@@ -31,9 +31,16 @@ jobs:
       # LINK 走环境变量而不是直接拼进 shell 代码，否则链接里的引号/分号会被当作命令执行。
       env:
         LINK: ${{ github.event.inputs.LINK }}
-      run: wget -O "$DOWNLOAD_DIR/down" -- "$LINK"
+      id: transfer
+      run: |
+        set -euo pipefail
+        case "$LINK" in http://*|https://*) ;; *) echo "::error::Use an HTTP(S) link"; exit 1;; esac
+        wget --quiet --timeout=60 --tries=3 -O "$RUNNER_TEMP/incoming" -- "$LINK"
+        test -s "$RUNNER_TEMP/incoming"
+        mv "$RUNNER_TEMP/incoming" "$DOWNLOAD_DIR/down"
 
     - name: Check size and split if >= 2GiB
+      id: prepare
       run: |
         set -euo pipefail
         cd "$DOWNLOAD_DIR"
@@ -61,49 +68,21 @@ jobs:
 
     - name: Create Release and Upload Assets
       env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          LINK: ${{ github.event.inputs.LINK }}
-          TAG: downloader-${{ github.run_number }}
-          RUN_NUMBER: ${{ github.run_number }}
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        TAG: downloader-${{ github.run_id }}-${{ github.run_attempt }}
       run: |
         set -euo pipefail
         cd "$DOWNLOAD_DIR"
+        sha256sum down* > SHA256SUMS
+        gh release create "$TAG" down* SHA256SUMS --title "Download $TAG" \
+          --notes 'Verify with sha256sum -c SHA256SUMS. Join split files in numeric order.'
 
-        # 兜底：目录空了（例如上一步被跳过）时，`*` 会原样传给 gh 并报一个看不懂的路径错误
-        shopt -s nullglob dotglob
-        files=(*)
-        if [ "${#files[@]}" -eq 0 ]; then
-          echo "::error::downloads/ 是空的，没有任何文件可以发布（请检查 LINK 是否为直链）"
-          exit 1
-        fi
-
-        # 说明文件写到 downloads/ 之外，否则会被上面的 * 当成资产一起传到 Release 里
-        {
-          printf 'Downloader 下载的文件：%s\n\n' "$LINK"
-          printf '> [!Tip]\n'
-          printf '> \n'
-          # 反引号在单引号里保持字面量，正是这里要的（Markdown 行内代码）
-          # shellcheck disable=SC2016
-          printf '> 如果文件被分割，请下载所有 `.part` 文件后在本地使用 `cat down.part* > down` (Linux/macOS) 或 `copy /b down.part* down` (Windows) 进行合并。\n'
-        } > "$GITHUB_WORKSPACE/release-notes.md"
-
-        # 重跑（Re-run jobs）时 run_number 不变，Release 已存在会让 gh 直接报错退出，
-        # 导致「失败之后永远无法重跑成功」；先删掉旧的再建。
-        if gh release view "$TAG" > /dev/null 2>&1; then
-          echo "Release $TAG 已存在（重跑场景），先删除再重新创建。"
-          gh release delete "$TAG" --cleanup-tag --yes
-        fi
-
-        gh release create "$TAG" "${files[@]}" \
-          --title "Downloader 下载成功: 第 $RUN_NUMBER 个文件" \
-          --notes-file "$GITHUB_WORKSPACE/release-notes.md"
-
-    - name: Upload Artifact (universal)
-      # README 里把 Artifact 定位成「备份」，那就必须在 Release 失败时也要上传，
-      # 否则最需要备份的那次运行恰好拿不到文件。
-      if: always() && !cancelled()
-      uses: actions/upload-artifact@v4
+    - name: Keep a second copy even if release publication fails
+      if: always() && !cancelled() && steps.prepare.outcome == 'success'
+      uses: actions/upload-artifact@v7
       with:
-        name: Downloaded-File
-        path: ${{ github.workspace }}/downloads/*
-        overwrite: true
+        name: Downloaded-File-${{ github.run_attempt }}
+        path: downloads/*
+        compression-level: 0
+        retention-days: 7
+        if-no-files-found: error

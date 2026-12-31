@@ -1,3 +1,5 @@
+> **Fork changes** Downloader publishes a separate release for each attempt, includes SHA256SUMS and omits the source URL from release notes. Use public links and files only. The fallback artifact is retained for seven days.
+
 # Action-tools
 
 [![License: AGPL-3.0](https://img.shields.io/github/license/lingyicute/action-tools?color=blue)](./LICENSE)
