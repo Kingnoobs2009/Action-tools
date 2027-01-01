@@ -6,6 +6,10 @@ on:
       LINK:
         description: 'The file link'
         required: true
+      check_only:
+        description: Check download and checksum without publishing a release
+        type: boolean
+        default: true
 
 jobs:
   build:
@@ -66,7 +70,15 @@ jobs:
     - name: Tree
       run: tree -ash "$GITHUB_WORKSPACE/$DOWNLOAD_DIR"
 
+    - name: Verify the test download
+      if: inputs.check_only
+      run: |
+        cd "$DOWNLOAD_DIR"
+        sha256sum down* > SHA256SUMS
+        sha256sum -c SHA256SUMS
+
     - name: Create Release and Upload Assets
+      if: ${{ !inputs.check_only }}
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         TAG: downloader-${{ github.run_id }}-${{ github.run_attempt }}
